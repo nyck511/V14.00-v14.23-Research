@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>14.23 PR #415 string scan control</title>
+  <style>
+    body { margin: 0; background: #111827; color: #e5f3e8; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 1050px; margin: 3vh auto; padding: 20px; }
+    button { padding: 12px 20px; font: inherit; color: white; background: #08753a; border: 1px solid #4ade80; border-radius: 7px; }
+    button:disabled { background: #34483d; color: #b9c6bd; }
+    pre { min-height: 12em; padding: 16px; background: #0b1118; color: #d5f5d8; white-space: pre-wrap; overflow-wrap: anywhere; font: 15px/1.5 ui-monospace, Consolas, monospace; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>14.23 PR #415 string scan control</h1>
+  <p>One manual run creates 256 small Canvas contexts, three empty FontFaceSets, five ordinary Canvas measurements, and 400 zero-filled strings of 824 characters. It checks the strings immediately and again 100 ms later.</p>
+  <p>This is an artifact control for the scan. It does not install a FontFace.then getter or test browser memory access. It reports counts only, without string bytes or addresses.</p>
+  <button id="run" type="button">RUN string scan control once</button>
+  <pre id="output">Ready. No test has run.</pre>
+</main>
+<script>
+'use strict';
+(function () {
+  var CONTEXT_COUNT = 256;
+  var FONTSET_COUNT = 3;
+  var MEASURE_COUNT = 5;
+  var STRING_COUNT = 400;
+  var STRING_LENGTH = 824;
+  var SCAN_DELAY_MS = 100;
+  var button = document.getElementById('run');
+  var output = document.getElementById('output');
+  var canvases = [];
+  var contexts = [];
+  var fontSets = [];
+  var strings = [];
+  var beaconImages = [];
+  var lines = [];
+  var started = false;
+  var finished = false;
+  var measureOK = 0;
+  var measureError = 0;
+  var baseline = null;
+
+  function emit(label, detail) {
+    var suffix = detail ? ' ' + detail : '';
+    lines.push(('0' + (lines.length + 1)).slice(-2) + ' ' + label + suffix);
+    output.textContent = lines.join('\n');
+    try {
+      var image = new Image();
+      beaconImages.push(image);
+      image.src = '/beacon/PR415CTRL-' + encodeURIComponent(label) +
+        '?n=' + lines.length + '&v=' + encodeURIComponent(detail || '');
+    } catch (ignored) {}
+  }
+
+  function scanStrings() {
+    var result = { examined: strings.length, wrongLength: 0, nonzeroContent: 0, nonString: 0 };
+    for (var i = 0; i < strings.length; i++) {
+      var value = strings[i];
+      if (typeof value !== 'string') {
+        result.nonString++;
+        continue;
+      }
+      if (value.length !== STRING_LENGTH) result.wrongLength++;
+      var limit = Math.min(value.length, STRING_LENGTH);
+      for (var j = 0; j < limit; j++) {
+        if (value.charCodeAt(j) !== 0) {
+          result.nonzeroContent++;
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  function counts(result) {
+    return 'examined=' + result.examined + ' wrongLength=' + result.wrongLength +
+      ' nonzeroContent=' + result.nonzeroContent + ' nonString=' + result.nonString;
+  }
+
+  function cleanup() {
+    for (var i = 0; i < canvases.length; i++) {
+      if (canvases[i].parentNode) canvases[i].parentNode.removeChild(canvases[i]);
+    }
+    canvases = [];
+    contexts = [];
+    fontSets = [];
+    strings = [];
+  }
+
+  function finish(verdict) {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    emit('DONE', 'verdict=' + verdict + ' observationOnly=1');
+  }
+
+  function laterScan() {
+    if (finished) return;
+    try {
+      var later = scanStrings();
+      emit('AFTER_100MS', counts(later));
+      var complete = strings.length === STRING_COUNT && contexts.length === CONTEXT_COUNT &&
+        fontSets.length === FONTSET_COUNT && measureOK === MEASURE_COUNT && measureError === 0;
+      var clean = baseline.wrongLength === 0 && baseline.nonzeroContent === 0 && baseline.nonString === 0 &&
+        later.wrongLength === 0 && later.nonzeroContent === 0 && later.nonString === 0;
+      finish(!complete ? 'INCOMPLETE' : (clean ? 'CONTROL_OK' : 'CONTROL_MISMATCH'));
+    } catch (ignored) {
+      finish('INCOMPLETE');
+    }
+  }
+
+  function run() {
+    if (started) return;
+    started = true;
+    button.disabled = true;
+    output.textContent = '';
+    emit('START', 'runs=1');
+    try {
+      if (typeof FontFaceSet !== 'function') {
+        finish('UNSUPPORTED_FONTFACESET');
+        return;
+      }
+      for (var i = 0; i < CONTEXT_COUNT; i++) {
+        var canvas = document.createElement('canvas');
+        canvas.width = 10;
+        canvas.height = 10;
+        canvas.style.display = 'none';
+        document.body.appendChild(canvas);
+        canvases.push(canvas);
+        var context = canvas.getContext('2d');
+        if (context) contexts.push(context);
+      }
+      for (var j = 0; j < FONTSET_COUNT; j++) fontSets.push(new FontFaceSet([]));
+      emit('PREPARED', 'canvases=' + canvases.length + ' contexts=' + contexts.length +
+        ' fontSets=' + fontSets.length);
+      for (var k = 0; k < MEASURE_COUNT; k++) {
+        var small = document.createElement('canvas');
+        small.width = 10;
+        small.height = 10;
+        canvases.push(small);
+        var measureContext = small.getContext('2d');
+        if (!measureContext) {
+          measureError++;
+          continue;
+        }
+        try {
+          measureContext.font = (11 + k) + 'px serif';
+          if (isFinite(measureContext.measureText('a').width)) measureOK++;
+          else measureError++;
+        } catch (ignoredMeasure) {
+          measureError++;
+        }
+      }
+      emit('MEASURE', 'ok=' + measureOK + ' errors=' + measureError);
+      for (var n = 0; n < STRING_COUNT; n++) {
+        strings.push(String.fromCharCode(0).repeat(STRING_LENGTH));
+      }
+      baseline = scanStrings();
+      emit('BASELINE', counts(baseline));
+      setTimeout(laterScan, SCAN_DELAY_MS);
+    } catch (ignored) {
+      finish('INCOMPLETE');
+    }
+  }
+
+  button.addEventListener('click', run);
+}());
+</script>
+</body>
+</html>
